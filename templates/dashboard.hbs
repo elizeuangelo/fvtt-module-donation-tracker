@@ -3,6 +3,7 @@
 	<nav class="tabs" data-group="primary">
 		<a class="item" data-tab="members">Members</a>
 		<a class="item" data-tab="donations">Donations</a>
+		{{#if admin}}<a class="item" data-tab="server">Server</a>{{/if}}
 	</nav>
 
     <!-- Members Tab -->
@@ -22,7 +23,7 @@
                 </thead>
                 <tbody style="text-align: center">
                     {{#each members}}
-                    <tr {{#if special_membership}}class="special-member"{{/if}} data-timestamp="{{last_login_value}}">
+                    <tr class="{{#if special_membership}}special-member{{/if}}{{#if unlinked}} unlinked{{/if}}" data-timestamp="{{last_login_value}}">
                         <td>{{last_login}}</td>
                         <td title="{{name}}" style="font-weight:bold">{{name}}</td>
                         <td title="{{email}}">{{email}}</td>
@@ -33,9 +34,14 @@
                         <td>{{donatedParsed}}</td>
                         <td>{{donatedAllParsed}}</td>
                         <td>
-                            <a title="View donations" class="fas fa-eye" data-action="view-member" data-entry="{{email}}"></a>
+                            <a title="View donations" class="fas fa-eye" data-action="view-member" data-entry="{{id}}" data-email="{{email}}"></a>
+                            {{#if ../canMutate}}
                             {{#if id}}
                             <a title="Special membership" class="fas fa-book{{#if special_membership}}-open{{/if}}" data-action="special-membership" data-entry="{{id}}"></a>
+                            {{/if}}
+                            {{#if email}}
+                            <a title="Choose which user each email counts for" class="fas fa-link" data-action="manage-links" data-entry="{{id}}" data-email="{{email}}"></a>
+                            {{/if}}
                             {{/if}}
                         </td>
                     </tr>
@@ -144,7 +150,7 @@
         </div>
         <div class="summary notes">
             {{#if summary.ratesAvailable}}
-            <span>Totals in {{summary.baseCurrency}}, refunds deducted{{#if summary.ratesDate}}. Exchange rates from {{summary.ratesDate}}{{/if}}</span>
+            <span>Totals in {{summary.baseCurrency}}, refunds deducted</span>
             {{else}}
             <span class="warning"><i class="fas fa-triangle-exclamation"></i> Exchange rates unavailable: only donations in {{summary.baseCurrency}} are counted</span>
             {{/if}}
@@ -156,4 +162,41 @@
             <button type="button" data-action="import-kofi"><i class="far fa-table"></i> Import Kofi CSV</button>
         </div>
     </div>
+
+    <!-- Server Tab -->
+    {{#if admin}}
+	<div class="tab server" data-group="primary" data-tab="server">
+        <h3>Login Email</h3>
+        <p class="notes">
+            The email people receive with their login code. Write <code>\{{code}}</code> where the code goes.
+            {{#if email.custom}}This server uses a template saved here.{{else}}This server uses its default template.{{/if}}
+            {{#if email.unsaved}}<b>You have unsaved changes.</b>{{/if}}
+        </p>
+        <div class="form-group">
+            <label>Subject</label>
+            <input type="text" name="email-subject" value="{{email.subject}}" maxlength="200">
+        </div>
+        <div class="form-group stacked">
+            <label>Template (HTML)</label>
+            <textarea name="email-html" rows="14" spellcheck="false">{{email.html}}</textarea>
+        </div>
+        <div class="footer-buttons">
+            <button type="button" data-action="email-preview"><i class="far fa-eye"></i> Preview</button>
+            <button type="button" data-action="email-test"><i class="far fa-paper-plane"></i> Send Test to Me</button>
+            <button type="button" data-action="email-reset"><i class="far fa-undo"></i> Reset to Default</button>
+            <button type="button" data-action="email-save"><i class="far fa-save"></i> Save</button>
+        </div>
+
+        <hr>
+        <h3>Data from Before Version 2</h3>
+        <p class="notes">
+            Membership settings, registration dates and special memberships used to be kept in this world.
+            It holds {{foundry.levels}} levels, {{foundry.registrations}} registration dates and
+            {{foundry.specialMemberships}} running special memberships. Uploading them again changes nothing that is already there.
+        </p>
+        <div class="footer-buttons">
+            <button type="button" data-action="foundry-upload"><i class="far fa-upload"></i> Upload to the Server</button>
+        </div>
+    </div>
+    {{/if}}
 </form>

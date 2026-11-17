@@ -1,5 +1,5 @@
 import { LoginApp } from './apps/login.js';
-import { Dashboard, expiredAdmin } from './apps/dashboard.js';
+import { Dashboard } from './apps/dashboard.js';
 import { getSetting } from './settings.js';
 import * as API from './api.js';
 
@@ -8,7 +8,7 @@ export function updateButton() {
 	if (!btn) return;
 
 	if (API.isAdmin()) btn.innerHTML = /*html*/ `<i class='fas fa-users-viewfinder'></i> Server Dashboard`;
-	else btn.innerHTML = /*html*/ `<i class='fas fa-user-pen'></i> ${getSetting('buttonLabel')}`;
+	else btn.innerHTML = /*html*/ `<i class='fas fa-user-pen'></i> ${Handlebars.escapeExpression(getSetting('buttonLabel'))}`;
 }
 
 export function createButton(html: JQuery<HTMLElement>) {
@@ -16,9 +16,9 @@ export function createButton(html: JQuery<HTMLElement>) {
 	html.find('#settings-game').append(btn);
 
 	btn.on('click', () => {
+		// Admins reach their own account from the dashboard's header.
 		if (API.isAdmin()) Dashboard.open();
-		else if (API.getTokenPayload()?.perms) expiredAdmin();
-		else new LoginApp().render(true);
+		else LoginApp.open();
 	});
 
 	updateButton();

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Version 2: memberships are worked out by the server
+
+Needs Donation Tracker API 2.1 or later. With an older server the module says so and nobody has a membership.
+
+-   Membership levels are calculated on the server. A player's browser only receives each user's level, no longer everyone's donation amounts
+-   The membership settings, special memberships and registration dates are kept on the server. An admin opening the dashboard for the first time is offered to upload what this world holds; the dashboard's Server tab can repeat it
+-   Logging in ties a session to an email. Which user that email counts for is a link kept on the server: made automatically on the first login, and moved only when its owner asks, shortly after entering an email code
+-   Each Foundry user has their own session on a browser, also when several people share it. The session of earlier versions is taken over by the user it belonged to
+-   Admins log in with an email code like everyone else; the server decides who is one (`admin grant <email>`). The dashboard has an Account button to reach the login window
+-   New setting: when a user has several emails linked, add their donations up or take the email with the highest level
+-   Dashboard: emails can be linked to another user or unlinked; emails linked to nobody are listed
+-   Dashboard: the login email (subject and HTML) can be edited, previewed, tested by sending it to yourself, and reset, in the Server tab
+-   Changing the membership settings needs the `admin` permission on the server, no longer the gamemaster role
+-   Gamemasters excluded from donations can log in again, which admins need
+-   While the server cannot be reached, `hasPermission` and `userHasPermission` answer `false` for every level name
+
+For modules using `game.membership`:
+
+-   `membership`, `membershipTitle`, `membershipLevel`, `RANKS`, `membershipsInfo`, `hasPermission`, `userMembership`, `userHasPermission`, `refresh`, `ready` and the `membershipReady` hook work as before
+-   `cache` now holds `me`, `settings`, `configured` and `members` (a level per user); it no longer holds donations, users or exchange rates
+-   New: `userMembershipIsTemporary(user)` and the `membershipRefresh` hook, fired after every refresh
+-   `ensuresRegistrationLog()` is kept but does nothing: the server records registrations
+
+### Earlier changes
+
 -   Works with Donation Tracker API 2 (the Rust server); older servers keep working
 -   Removed the dashboard's Server tab: updates, restarts and configuration are done on the server itself
 -   Fixed modifying, removing and refunding donations from the dashboard

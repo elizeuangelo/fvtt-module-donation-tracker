@@ -1,14 +1,5 @@
 import * as API from '../api.js';
-import { getTokenInformation } from '../api.js';
-import {
-	AdminMember,
-	calcMembershipLevel,
-	convertAmount,
-	getMembersData,
-	Rates,
-	ratesForBase,
-} from '../membership.js';
-import { getSetting, MODULE_ID, PATH, setSetting } from '../settings.js';
+import { getSetting, MODULE_ID, PATH } from '../settings.js';
 import {
 	formatLocalTime,
 	parseAmount,
@@ -19,6 +10,14 @@ import {
 	toDatetimeLocal,
 } from '../utils.js';
 import { CURRENCIES, DTConfig } from './config.js';
+import { LoginApp } from './login.js';
+
+/** The code shown in place of `{{code}}` when previewing the login email. */
+const SAMPLE_CODE = 'A1b2C3';
+
+function explain(err: unknown, fallback: string) {
+	return err instanceof API.ApiError ? err.message : fallback;
+}
 
 export class Dashboard extends Application {
 	static override get defaultOptions() {
@@ -46,19 +45,34 @@ export class Dashboard extends Application {
 		return (open ?? new Dashboard()).render(true);
 	}
 
-	users!: Awaited<ReturnType<typeof API.getUsers>>;
-	members!: Record<string, AdminMember>;
-	donations!: API.AdminDonations;
-	/** Exchange rates as loaded from the server, in the server's own base currency. */
-	rates!: Rates | null;
+	/** Every Foundry user with a linked email or a special membership, as the server sees them. */
+	members: API.AdminMember[] = [];
+	/** Emails that logged in but are linked to nobody. */
+	unlinked: API.AdminEmail[] = [];
+	/** Every donation, from Ko-fi and entered by hand. */
+	donations: API.DonationRecord[] = [];
+	baseCurrency = 'USD';
+	emailTemplate: API.EmailTemplate | null = null;
+	/** What is typed in the email template fields and not saved yet. */
+	#emailDraft: { subject: string; html: string } | null = null;
 	#loaded = false;
+	#uploadOffered = false;
 
 	async refreshData(target?: HTMLElement, force = false) {
 		if (target) target.querySelector('i')?.classList.add('fa-spin');
 		await game.membership.refresh(force);
-		this.users = game.membership.cache.users ?? [];
-		this.donations = (game.membership.cache.donations as API.AdminDonations | null) ?? { manual: {}, kofi: {} };
-		this.rates = game.membership.cache.rates;
+		try {
+			const [members, donations] = await Promise.all([API.adminMembers(), API.adminDonations()]);
+			this.members = members.members;
+			this.unlinked = members.unlinked;
+			this.donations = donations.donations;
+			this.baseCurrency = donations.baseCurrency;
+		} catch (err) {
+			ui.notifications.error(explain(err, 'Could not load the dashboard data'));
+		}
+		if (API.checkPermission('admin')) {
+			this.emailTemplate = await API.emailTemplate().catch(() => this.emailTemplate);
+		}
 		this.#loaded = true;
 		if (target) target.querySelector('i')?.classList.remove('fa-spin');
 	}
@@ -71,50 +85,40 @@ export class Dashboard extends Application {
 		this.render();
 	}
 
-	findManualDonation(id: string) {
-		return Object.values(this.donations.manual)
-			.flatMap((donor) => donor.donations)
-			.find((donation) => donation.id === id);
+	findDonation(source: string, id: string) {
+		return this.donations.find((donation) => donation.source === source && donation.id === id);
 	}
 
-	findKofiDonation(transactionId: string) {
-		return Object.values(this.donations.kofi)
-			.flatMap((donor) => donor.donations)
-			.find((donation) => donation.kofi_transaction_id === transactionId);
+	userName(foundryUserId: string) {
+		return game.users.get(foundryUserId)?.name ?? '<unknown>';
 	}
 
 	viewMember(el: HTMLElement) {
-		const email = el.dataset.entry!;
-		const member = this.members[email];
-		if (!member) return ui.notifications.error('Member not found, please refresh the dashboard');
-		const baseCurrency = getSetting('membershipLevels').baseCurrency;
-		const rates = ratesForBase(this.rates, baseCurrency).rates;
-		const entries = [...member.kofi, ...member.manual] as (API.KofiOperation | API.ManualOperation)[];
+		const { entry: id, email } = el.dataset as { entry?: string; email?: string };
+		// A member is a Foundry user with all their emails; an unlinked email stands alone.
+		const entries = this.donations.filter((d) => (id ? d.foundryUserId === id : d.email === email));
+		const formatMoney = (value: number) =>
+			value.toLocaleString('en-US', { style: 'currency', currency: this.baseCurrency });
 		// Same rules as the dashboard totals: net of refunds, without donations that cannot be converted.
-		const converted = entries.map((e) => convertAmount(e, rates)).filter((value): value is number => value !== null);
-		const total = converted
-			.reduce((sum, value) => sum + value, 0)
-			.toLocaleString('en-US', { style: 'currency', currency: baseCurrency });
+		const converted = entries.map((e) => e.baseAmount).filter((value): value is number => value !== null);
+		const total = formatMoney(converted.reduce((sum, value) => sum + value, 0));
 		const uncounted = entries.length - converted.length;
-		const donations = entries
+		const donations = [...entries]
 			.sort((a, b) => b.timestamp - a.timestamp)
 			.map((e) => ({
 				...e,
 				timestamp: formatLocalTime(e.timestamp),
-				source: 'kofi_transaction_id' in e ? 'Kofi Webhook' : 'Manual',
-				comment:
-					'comment' in e
-						? e.comment
-						: `${e.type}${e.tier_name ? ` (${e.tier_name})` : ''}${e.message ? `: ${e.message}` : ''}`,
+				source: e.source === 'kofi' ? 'Kofi Webhook' : 'Manual',
 			}));
 		return new Dialog(
 			{
-				title: `Member: ${email}`,
+				title: `Member: ${id ? this.userName(id) : email}`,
 				content: Handlebars.compile(/*html*/ `
                 <table>
                     <thead>
                         <tr>
                             <th>Timestamp</th>
+                            <th>Email</th>
                             <th>Amount</th>
                             <th>Currency</th>
                             <th>Source</th>
@@ -125,6 +129,7 @@ export class Dashboard extends Application {
                         {{#each donations}}
                         <tr>
                             <td>{{timestamp}}</td>
+                            <td title="{{email}}">{{email}}</td>
                             <td>{{amount}}</td>
                             <td>{{currency}}</td>
                             <td>{{source}}</td>
@@ -135,7 +140,7 @@ export class Dashboard extends Application {
                     <tfoot style="text-align: center">
                         <tr>
                             <th>Total</th>
-                            <th colspan="4">
+                            <th colspan="5">
                                 {{total}}
                                 {{#if uncounted}}(+ {{uncounted}} without an exchange rate, not counted){{/if}}
                             </th>
@@ -159,26 +164,25 @@ export class Dashboard extends Application {
 					},
 				},
 			},
-			{ width: 700, classes: ['dialog', 'donation-tracker'] },
+			{ width: 760, classes: ['dialog', 'donation-tracker'] },
 		).render(true);
 	}
 
 	specialMembership(el: HTMLElement) {
-		const user = game.users.get(el.dataset.entry as string);
-		if (!user) return ui.notifications.error(`Can't find user`);
-		const current = user.getFlag(MODULE_ID, 'special-membership') as
-			| undefined
-			| null
-			| { exp: number; membership: string };
-		const date = current?.exp ? toDatetimeLocal(current.exp) : '';
-		const membership = getSetting('membershipLevels').levels.map((m) => ({
+		const id = el.dataset.entry as string;
+		const name = this.userName(id);
+		const levels = game.membership.membershipsInfo.levels;
+		if (levels.length === 0) return ui.notifications.error('Configure the membership levels first');
+		const current = this.members.find((m) => m.foundryUserId === id)?.specialMembership;
+		const date = current?.expiresAt ? toDatetimeLocal(current.expiresAt) : '';
+		const membership = levels.map((m) => ({
 			name: m.name,
 			id: m.id,
-			selected: current?.membership === m.id,
+			selected: current?.level === m.id,
 		}));
 
 		return new Dialog({
-			title: `Special Membership: ${user.name}`,
+			title: `Special Membership: ${name}`,
 			content: Handlebars.compile(/*html*/ `
                 <form>
                     <div class="form-group">
@@ -211,21 +215,86 @@ export class Dashboard extends Application {
 						}
 
 						const exp = new Date(data.get('timestamp') as string).getTime();
-						const membership = data.get('membership') as string;
+						const level = data.get('membership') as string;
 
-						user.setFlag(MODULE_ID, 'special-membership', { exp, membership }).then(() => {
-							ui.notifications.info(`New minimum membership status set for user ${user.name}`);
-							this.render();
-						});
+						API.setSpecialMembership(id, level, exp)
+							.then(async () => {
+								ui.notifications.info(`New minimum membership status set for user ${name}`);
+								await this.reload();
+							})
+							.catch((err) => ui.notifications.error(explain(err, 'Failed to set the special membership')));
 					},
 				},
 				remove: {
 					icon: '<i class="fas fa-trash"></i>',
 					label: 'Remove',
 					callback: async () => {
-						await user.setFlag(MODULE_ID, 'special-membership', null);
-						ui.notifications.info(`Membership from user ${user.name} removed`);
-						this.render();
+						try {
+							await API.removeSpecialMembership(id);
+							ui.notifications.info(`Membership from user ${name} removed`);
+						} catch (err) {
+							// Nothing to remove is as good as removed.
+							if (!(err instanceof API.ApiError && err.status === 404)) {
+								ui.notifications.error(explain(err, 'Failed to remove the special membership'));
+							}
+						}
+						await this.reload();
+					},
+				},
+			},
+		}).render(true);
+	}
+
+	/**
+	 * Chooses which Foundry user each email counts for, or none.
+	 */
+	manageLinks(el: HTMLElement) {
+		const { entry: id, email } = el.dataset as { entry?: string; email?: string };
+		const emails = id
+			? (this.members.find((m) => m.foundryUserId === id)?.emails.map((e) => e.email) ?? [])
+			: [email!];
+		if (emails.length === 0) return ui.notifications.info('This user has no email linked');
+		const users = game.users.filter(() => true).map((user) => ({ id: user.id, name: user.name }));
+		// A link can point at a user that is not in this world any more.
+		if (id && !users.some((user) => user.id === id)) users.push({ id, name: `<unknown> (${id})` });
+
+		return new Dialog({
+			title: 'Email Links',
+			content: Handlebars.compile(/*html*/ `
+                <p class="notes">Donations made with an email count for the user it is linked to.</p>
+                <form>
+                    {{#each emails}}
+                    <div class="form-group">
+                        <label title="{{this}}">{{this}}</label>
+                        <select name="link" data-email="{{this}}">
+                            <option value="">&lt;nobody&gt;</option>
+                            {{#each ../users}}
+                            <option value="{{id}}" {{#if (eq id ../../current)}}selected{{/if}}>{{name}}</option>
+                            {{/each}}
+                        </select>
+                    </div>
+                    {{/each}}
+                </form>
+            `)({ emails, users, current: id ?? '' }),
+			default: 'save',
+			close: () => null,
+			render: () => {},
+			buttons: {
+				save: {
+					icon: '<i class="fas fa-save"></i>',
+					label: 'Save',
+					callback: async (html: JQuery<HTMLElement>) => {
+						const changes = [...html[0].querySelectorAll<HTMLSelectElement>('select[name=link]')]
+							.map((select) => ({ email: select.dataset.email!, to: select.value || null }))
+							.filter((change) => change.to !== (id ?? null));
+						if (changes.length === 0) return;
+						try {
+							for (const change of changes) await API.setLink(change.email, change.to);
+							ui.notifications.info(`${changes.length} email link(s) changed`);
+						} catch (err) {
+							ui.notifications.error(explain(err, 'Failed to change the email link'));
+						}
+						await this.reload();
 					},
 				},
 			},
@@ -239,7 +308,7 @@ export class Dashboard extends Application {
 			id: randomID(),
 			timestamp: Date.now(),
 			email: '',
-			currency: getSetting('membershipLevels').baseCurrency,
+			currency: this.baseCurrency,
 			amount: '1.00',
 			comment: '',
 		},
@@ -333,7 +402,7 @@ export class Dashboard extends Application {
 								ui.notifications.info(`Donation ${entry.new ? 'created' : 'modified'}`);
 								await this.reload();
 							})
-							.catch(() => ui.notifications.error(`Failed to ${action} donation entry`));
+							.catch((err) => ui.notifications.error(explain(err, `Failed to ${action} donation entry`)));
 					},
 				},
 			},
@@ -342,14 +411,22 @@ export class Dashboard extends Application {
 
 	async modifyDonation(el: HTMLElement) {
 		const { id } = el.parentElement!.dataset as { id: string };
-		const entry = this.findManualDonation(id);
+		const entry = this.findDonation('manual', id);
 		if (!entry) return ui.notifications.error('Donation not found, please refresh the dashboard');
-		return this.addDonation(el, { ...entry, new: false });
+		return this.addDonation(el, {
+			new: false,
+			id: entry.id,
+			timestamp: entry.timestamp,
+			email: entry.email,
+			currency: entry.currency,
+			amount: entry.amount,
+			comment: entry.comment,
+		});
 	}
 
 	async refundDonation(el: HTMLElement) {
 		const { id, type, remaining } = el.parentElement!.dataset as { id: string; type: string; remaining?: string };
-		const entry = type === 'manual' ? this.findManualDonation(id) : this.findKofiDonation(id);
+		const entry = this.findDonation(type, id);
 		if (!entry) return ui.notifications.error('Donation not found, please refresh the dashboard');
 		// After a partial refund, only what is left can be refunded.
 		const left = Number(remaining);
@@ -369,7 +446,7 @@ export class Dashboard extends Application {
 
 	async removeDonation(el: HTMLElement) {
 		const { id } = el.parentElement!.dataset as { id: string };
-		const entry = this.findManualDonation(id);
+		const entry = this.findDonation('manual', id);
 		if (!entry) return ui.notifications.error('Donation not found, please refresh the dashboard');
 		const escape = Handlebars.escapeExpression;
 		const confirm = await Dialog.confirm({
@@ -380,8 +457,8 @@ export class Dashboard extends Application {
 		try {
 			const [success] = await API.deleteDonations([id]);
 			if (!success) ui.notifications.error('The donation was already removed');
-		} catch {
-			ui.notifications.error('Failed to delete the donation');
+		} catch (err) {
+			ui.notifications.error(explain(err, 'Failed to delete the donation'));
 		}
 		await this.reload();
 	}
@@ -400,9 +477,7 @@ export class Dashboard extends Application {
 			];
 			return target.every((v) => headers.includes(v));
 		}
-		const existing = [...Object.values(this.donations.kofi), ...Object.values(this.donations.manual)].flatMap(
-			(donor) => donor.donations as (API.KofiOperation | API.ManualOperation)[],
-		);
+		const existing = this.donations;
 		// Same donor, amount and currency within twelve hours of a donation already on record.
 		const isDuplicate = (donation: API.Donation) =>
 			existing.some(
@@ -495,8 +570,8 @@ export class Dashboard extends Application {
 		let res: boolean[];
 		try {
 			res = await API.addDonations(add);
-		} catch {
-			ui.notifications.error('Failed to import the donations');
+		} catch (err) {
+			ui.notifications.error(explain(err, 'Failed to import the donations'));
 			return;
 		}
 		const conclusion = add.filter((_e, idx) => res[idx]);
@@ -506,91 +581,270 @@ export class Dashboard extends Application {
 		return conclusion;
 	}
 
+	// ----------------------------- Server tab ----------------------------- //
+
+	/** The template as typed in the fields, falling back to what the server has. */
+	emailFields() {
+		return this.#emailDraft ?? { subject: this.emailTemplate?.subject ?? '', html: this.emailTemplate?.html ?? '' };
+	}
+
+	async saveEmailTemplate() {
+		try {
+			this.emailTemplate = await API.saveEmailTemplate(this.emailFields());
+			this.#emailDraft = null;
+			ui.notifications.info('Login email saved');
+			this.render();
+		} catch (err) {
+			ui.notifications.error(explain(err, 'Failed to save the login email'));
+		}
+	}
+
+	/**
+	 * Sends what is in the fields, saved or not, to the admin's own email.
+	 */
+	async testEmailTemplate(el: HTMLElement) {
+		(el as HTMLButtonElement).disabled = true;
+		try {
+			const { sentTo } = await API.testEmailTemplate(this.emailFields());
+			ui.notifications.info(`Test email sent to ${sentTo}`);
+		} catch (err) {
+			ui.notifications.error(explain(err, 'Failed to send the test email'), { permanent: true });
+		} finally {
+			(el as HTMLButtonElement).disabled = false;
+		}
+	}
+
+	async resetEmailTemplate() {
+		const confirm = await Dialog.confirm({
+			title: 'Reset Login Email',
+			content: `<p style="text-align:center">Go back to the server's default login email?</p>`,
+			defaultYes: false,
+		});
+		if (!confirm) return;
+		try {
+			this.emailTemplate = await API.resetEmailTemplate();
+			this.#emailDraft = null;
+			ui.notifications.info('Login email reset to the default');
+			this.render();
+		} catch (err) {
+			ui.notifications.error(explain(err, 'Failed to reset the login email'));
+		}
+	}
+
+	previewEmailTemplate() {
+		const { subject, html } = this.emailFields();
+		const fill = (text: string) => text.replace(/\{\{\s*code\s*\}\}/g, SAMPLE_CODE);
+		const frame = document.createElement('iframe');
+		// Sandboxed: the template is shown as the mail client would, without running anything in it.
+		frame.setAttribute('sandbox', '');
+		frame.srcdoc = fill(html);
+		frame.style.cssText = 'width:100%;height:420px;border:1px solid #888;background:white';
+		return new Dialog(
+			{
+				title: `Preview: ${fill(subject)}`,
+				content: '<div class="dt-email-preview"></div>',
+				default: 'ok',
+				close: () => null,
+				render: (html) => (html as JQuery)[0].querySelector('.dt-email-preview')?.append(frame),
+				buttons: { ok: { icon: '<i class="fas fa-check"></i>', label: 'Ok' } },
+			},
+			{ width: 640, classes: ['dialog', 'donation-tracker'] },
+		).render(true);
+	}
+
+	/**
+	 * What versions before 2 kept in this world and its users, and the server now keeps.
+	 */
+	foundryData() {
+		const users = game.users.filter(() => true);
+		const settings = getSetting('membershipLevels');
+		const registrations = users
+			.map((user) => ({ foundryUserId: user.id, registeredAt: user.getFlag(MODULE_ID, 'registeredAt') as number }))
+			.filter((entry) => typeof entry.registeredAt === 'number' && entry.registeredAt > 0);
+		const specialMemberships = users
+			.map((user) => {
+				const flag = user.getFlag(MODULE_ID, 'special-membership') as { exp?: number; membership?: string } | null;
+				return { foundryUserId: user.id, level: flag?.membership ?? '', expiresAt: flag?.exp ?? 0 };
+			})
+			.filter((entry) => entry.level && entry.expiresAt > Date.now());
+		return { settings, registrations, specialMemberships };
+	}
+
+	/**
+	 * Uploads this world's membership settings, registration dates and special memberships to
+	 * the server. Can be repeated: nothing is duplicated.
+	 */
+	async uploadFoundryData() {
+		const { settings, registrations, specialMemberships } = this.foundryData();
+		const hasLevels = settings.levels.length > 0;
+		let choice: 'all' | 'dates' | null = null;
+		await Dialog.wait({
+			title: 'Upload Foundry Data',
+			content: /*html*/ `
+                <p>Before version 2, memberships were configured in this world. The server keeps them now.</p>
+                <p>This world has:</p>
+                <ul>
+                    <li><b>${settings.levels.length}</b> membership levels${hasLevels ? ` (${Handlebars.escapeExpression(settings.baseCurrency)}, ${Handlebars.escapeExpression(settings.period)})` : ''}</li>
+                    <li><b>${registrations.length}</b> registration dates</li>
+                    <li><b>${specialMemberships.length}</b> special memberships still running</li>
+                </ul>
+                ${game.membership.cache.configured && hasLevels ? '<p class="notification warning">The server already has membership settings. Uploading everything replaces them.</p>' : ''}
+            `,
+			default: hasLevels && !game.membership.cache.configured ? 'all' : 'dates',
+			close: () => null,
+			buttons: {
+				...(hasLevels
+					? {
+							all: {
+								icon: '<i class="fas fa-upload"></i>',
+								label: 'Upload everything',
+								callback: () => void (choice = 'all'),
+							},
+						}
+					: {}),
+				dates: {
+					icon: '<i class="fas fa-calendar"></i>',
+					label: 'Only dates and special memberships',
+					callback: () => void (choice = 'dates'),
+				},
+				cancel: { icon: '<i class="fas fa-times"></i>', label: 'Cancel' },
+			},
+		});
+		if (!choice) return;
+		try {
+			const report = await API.foundryImport({
+				settings: choice === 'all' ? settings : undefined,
+				registrations,
+				specialMemberships,
+			});
+			ui.notifications.info(
+				`Uploaded: ${report.settings ? 'membership settings, ' : ''}${report.registrations} registration dates and ${report.specialMemberships} special memberships`,
+			);
+			if (report.skippedSpecialMemberships) {
+				ui.notifications.warn(
+					`${report.skippedSpecialMemberships} special memberships were skipped: their level does not exist on the server`,
+				);
+			}
+		} catch (err) {
+			ui.notifications.error(explain(err, 'Failed to upload the Foundry data'));
+		}
+		await this.reload();
+	}
+
 	// ------------------------------------- //
 
 	protected override _getHeaderButtons(): ApplicationHeaderButton[] {
 		const buttons = super._getHeaderButtons();
-		buttons.unshift({
-			label: 'Refresh',
-			class: 'refresh',
-			icon: 'fas fa-refresh',
-			onclick: async (ev) => {
-				await this.refreshData(ev.currentTarget as HTMLElement, true);
-				this.render();
+		buttons.unshift(
+			{
+				label: 'Refresh',
+				class: 'refresh',
+				icon: 'fas fa-refresh',
+				onclick: async (ev) => {
+					await this.refreshData(ev.currentTarget as HTMLElement, true);
+					this.render();
+				},
 			},
-		});
+			{
+				label: 'Account',
+				class: 'account',
+				icon: 'fas fa-user-pen',
+				onclick: () => LoginApp.open(),
+			},
+		);
 		return buttons;
 	}
 
 	override activateListeners(html: JQuery<HTMLElement>): void {
 		super.activateListeners(html);
 		const actions: Record<string, (el: HTMLElement) => void> = {
-			'members-config': () => {
-				const cfg = new DTConfig();
-				cfg.members = this.members;
-				cfg.rates = this.rates;
-				cfg.render(true);
-			},
+			'members-config': () => new DTConfig().render(true),
 			'view-member': this.viewMember,
 			'special-membership': this.specialMembership,
+			'manage-links': this.manageLinks,
 			'add-donation': this.addDonation,
 			'modify-donation': this.modifyDonation,
 			'refund-donation': this.refundDonation,
 			'remove-donation': this.removeDonation,
 			'import-kofi': this.importKofiCSV,
+			'email-save': this.saveEmailTemplate,
+			'email-test': this.testEmailTemplate,
+			'email-preview': this.previewEmailTemplate,
+			'email-reset': this.resetEmailTemplate,
+			'foundry-upload': this.uploadFoundryData,
 		};
 		html.find('[data-action]').each((idx, el) =>
 			el.addEventListener('click', () => actions[el.dataset.action!].call(this, el)),
 		);
+		// Typing in the template fields must survive a redraw of the window.
+		html.find('[name="email-subject"], [name="email-html"]').on('input', () => {
+			this.#emailDraft = {
+				subject: html.find('[name="email-subject"]').val() as string,
+				html: html.find('[name="email-html"]').val() as string,
+			};
+		});
+		// Enter in a text field must not submit the window's form, which would reload the page.
+		html.closest('form').add(html.filter('form')).on('submit', (ev) => ev.preventDefault());
 		this.addFilterPeriodsListeners(html);
 	}
 
 	override async getData() {
 		if (!this.#loaded) await this.refreshData();
-		const membershipLevels = getSetting('membershipLevels');
-		const baseCurrency = membershipLevels.baseCurrency;
-		// Converted on every render, so a change of base currency shows without reloading.
-		const rates = ratesForBase(this.rates, baseCurrency);
-		const ratesAvailable = Object.keys(rates.rates).length > 1;
+		const membershipLevels = game.membership.membershipsInfo;
+		const baseCurrency = this.baseCurrency;
 		const formatMoney = (value: number) =>
 			value.toLocaleString('en-US', { style: 'currency', currency: baseCurrency });
-		this.members = getMembersData(this.donations, this.users, 'email') as Record<string, AdminMember>;
+		const levelName = (id: string | null | undefined) => membershipLevels.levels.find((l) => l.id === id)?.name;
+		const canMutate = API.checkPermission('mutate');
+		const canAdmin = API.checkPermission('admin');
 
-		const members = Object.values(this.members)
+		const members = this.members
 			.map((data) => {
-				const membership = calcMembershipLevel(data, rates, membershipLevels);
-				const special = game.users.get(data.id ?? '')?.getFlag(MODULE_ID, 'special-membership') as
-					| undefined
-					| null
-					| { exp: number; membership: string };
+				const user = game.users.get(data.foundryUserId);
+				const lastLogin = Math.max(0, ...data.emails.map((e) => e.lastLogin));
+				// For users of this world the gamemaster settings apply, as everywhere else.
+				const level = user ? (game.membership.userMembership(user) ?? null) : data.level;
 				return {
-					id: data.id,
-					name: data.user?.name ?? '<unknown>',
-					last_login: data.last_login > 0 ? formatLocalTime(data.last_login) : 'Never',
-					last_login_value: data.last_login,
-					email: data.email,
-					membership: membership.membership?.name ?? '<None>',
+					id: data.foundryUserId,
+					name: user?.name ?? '<unknown>',
+					last_login: lastLogin > 0 ? formatLocalTime(lastLogin) : 'Never',
+					last_login_value: lastLogin,
+					email: data.emails.map((e) => e.email).join(', '),
+					membership: levelName(level) ?? '<None>',
 					// An expired special membership no longer applies, so it is not highlighted.
-					special_membership: Boolean(special && special.exp > Date.now()),
-					donated: membership.donated,
-					donatedAll: membership.donatedAll,
-					donatedParsed: formatMoney(membership.donated),
-					donatedAllParsed: formatMoney(membership.donatedAll),
-					temporaryMembership: membership.temporary,
+					special_membership: Boolean(data.specialMembership && !data.specialMembership.expired),
+					donated: data.donated,
+					donatedAll: data.donatedAll,
+					donatedParsed: formatMoney(data.donated),
+					donatedAllParsed: formatMoney(data.donatedAll),
+					temporaryMembership: data.temporary && level === data.level,
+					unlinked: false,
 				};
 			})
 			.sort((a, b) => b.donated - a.donated);
+		// Emails that are linked to nobody: listed so an admin can link them.
+		const unlinked = this.unlinked.map((data) => ({
+			id: '',
+			name: '<not linked>',
+			last_login: data.lastLogin > 0 ? formatLocalTime(data.lastLogin) : 'Never',
+			last_login_value: data.lastLogin,
+			email: data.email,
+			membership: '-',
+			special_membership: false,
+			donated: 0,
+			donatedAll: 0,
+			donatedParsed: '-',
+			donatedAllParsed: '-',
+			temporaryMembership: false,
+			unlinked: true,
+		}));
 
-		// The token can expire while the dashboard is open: then nothing can be changed any more.
-		const canMutate = getTokenInformation()?.perms?.includes('mutate') ?? false;
-		const since = Date.now() - parseTime(membershipLevels.period)!;
+		const since = Date.now() - (parseTime(membershipLevels.period) ?? 2_592_000_000);
 
-		const donations = [...Object.values(this.donations.kofi), ...Object.values(this.donations.manual)]
-			.map((d) => d.donations)
-			.flat()
+		const donations = [...this.donations]
 			.sort((a, b) => b.timestamp - a.timestamp)
 			.map((d) => {
-				const value = convertAmount(d, rates.rates);
+				const value = d.baseAmount;
 				return {
 					in_period: d.timestamp > since,
 					timestamp: formatLocalTime(d.timestamp),
@@ -611,18 +865,14 @@ export class Dashboard extends Application {
 					row_class: '',
 					row_title: '',
 					currency: d.currency,
-					source: 'kofi_transaction_id' in d ? 'Kofi Webhook' : 'Manual',
-					comment:
-						'comment' in d
-							? d.comment
-							: `${d.type}${d.tier_name ? ` (${d.tier_name})` : ''}${d.message ? `: ${d.message}` : ''}`,
-					last_modified_at:
-						'last_modified_at' in d ? formatLocalTime(d.last_modified_at) : '-',
-					last_modified_by: 'last_modified_by' in d ? d.last_modified_by : '-',
+					source: d.source === 'kofi' ? 'Kofi Webhook' : 'Manual',
+					comment: d.comment,
+					last_modified_at: d.lastModifiedAt ? formatLocalTime(d.lastModifiedAt) : '-',
+					last_modified_by: d.lastModifiedBy ?? '-',
 					mutate: canMutate,
-					can_modify: 'last_modified_by' in d && canMutate,
-					id: 'id' in d ? d.id : d.kofi_transaction_id,
-					type: 'id' in d ? 'manual' : 'kofi',
+					can_modify: d.source === 'manual' && canMutate,
+					id: d.id,
+					type: d.source,
 				};
 			});
 
@@ -677,10 +927,26 @@ export class Dashboard extends Application {
 		const allTime = total(donations);
 		const lastPeriod = total(donations.filter((d) => d.in_period));
 
+		// The first time an admin opens the dashboard of a world configured before version 2,
+		// offer to carry its settings over to the server.
+		const foundry = this.foundryData();
+		if (canAdmin && !this.#uploadOffered && !game.membership.cache.configured && foundry.settings.levels.length > 0) {
+			this.#uploadOffered = true;
+			setTimeout(() => this.uploadFoundryData(), 0);
+		}
+
 		return {
-			members,
+			members: [...members, ...unlinked],
 			donations,
 			period: membershipLevels.period,
+			canMutate,
+			admin: canAdmin,
+			email: { ...this.emailFields(), custom: this.emailTemplate?.custom ?? false, unsaved: this.#emailDraft !== null },
+			foundry: {
+				levels: foundry.settings.levels.length,
+				registrations: foundry.registrations.length,
+				specialMemberships: foundry.specialMemberships.length,
+			},
 			summary: {
 				membersTotal: members.length,
 				membersLastPeriod: members.filter((m) => m.last_login_value > since).length,
@@ -692,8 +958,7 @@ export class Dashboard extends Application {
 				uncountedLength: uncounted.length,
 				uncountedCurrencies: [...new Set(uncounted.map((d) => d.currency))].join(', '),
 				baseCurrency,
-				ratesAvailable,
-				ratesDate: rates.date,
+				ratesAvailable: API.serverInfo()?.features.rates ?? true,
 			},
 		};
 	}
@@ -720,7 +985,7 @@ export class Dashboard extends Application {
 		const total = counted.reduce((sum, tr) => sum + Number(tr.dataset.tableAmount ?? 0), 0);
 		const totalParsed = total.toLocaleString('en-US', {
 			style: 'currency',
-			currency: getSetting('membershipLevels').baseCurrency,
+			currency: this.baseCurrency,
 		});
 		const uncounted = rows.length - counted.length;
 		target.textContent = `${totalParsed} (${counted.length.toLocaleString('en-US')})${
@@ -764,7 +1029,7 @@ export class Dashboard extends Application {
 	}
 	protected _onSelectFilterPeriod(event: JQuery.ChangeEvent, target: JQuery<HTMLElement>) {
 		const periods: Record<string, string> = {
-			period: getSetting('membershipLevels').period,
+			period: game.membership.membershipsInfo.period,
 			month: '1m',
 			month2: '2m',
 			month3: '3m',
@@ -795,24 +1060,4 @@ export class Dashboard extends Application {
 	override async close(options?: { force?: boolean } & Record<string, unknown>) {
 		return super.close({ ...options, force: true });
 	}
-}
-
-export function expiredAdmin() {
-	return new Dialog({
-		title: 'Admin Token Expired',
-		content:
-			'<p style="text-align:center">Your admin token has expired, please contact the server administrator or login as a normal user.</p>',
-		default: 'ok',
-		buttons: {
-			ok: { icon: '<i class="fas fa-check"></i>', label: 'Ok' },
-			logout: {
-				icon: '<i class="far fa-undo"></i>',
-				label: 'Logout',
-				callback: () => {
-					setSetting('token', '');
-				},
-			},
-		},
-		close: () => null,
-	}).render(true);
 }

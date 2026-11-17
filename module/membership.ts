@@ -1,295 +1,101 @@
 import * as API from './api.js';
-import { MODULE_ID, getSetting } from './settings.js';
-import { parseTime } from './utils.js';
+import { getSetting } from './settings.js';
 
 export interface MembershipEntry {
 	id: string;
 	name: string;
+	/** Donations within the period needed to reach this level, in the base currency. */
 	accrued: number;
 	description: string;
 }
 
+/**
+ * The membership settings. They are kept on the server and changed from the dashboard.
+ */
 export interface Membership {
 	baseCurrency: string;
+	/** How far back donations count, such as "30 days" or "3 months". */
 	period: string;
 	levels: MembershipEntry[];
+	/** Level every gamemaster gets. */
 	gmLevel?: string;
+	/** Gamemasters get `gmLevel` and nothing from donations. */
 	gmExclude?: boolean;
 	registrationGiftPeriod?: string;
 	registrationGiftLevel?: string;
+	/** When a user has several emails linked: add their donations up, or take the best one. */
+	multipleEmails?: 'sum' | 'highest';
 }
 
-export interface Rates {
-	success: boolean;
-	timestamp: number;
-	base: string;
-	date: string;
-	rates: Record<string, number>;
-}
-
-export interface Member {
-	id: string;
-	user?: User;
-	kofi: API.KofiUserData['donations'] | API.SafeOperation[];
-	manual: API.ManualUserData['donations'] | API.SafeOperation[];
-	email?: string;
-	last_login?: number;
-	registration?: number;
-}
-
-export interface AdminMember {
-	id: string;
-	user?: User;
-	kofi: API.KofiUserData['donations'];
-	manual: API.ManualUserData['donations'];
-	email: string;
-	last_login: number;
-	registration?: number;
-}
-
-/**
- * Rates already expressed against a base currency, by the rates they were made from.
- * @hidden
- */
-const ratesByBase = new WeakMap<Rates, Map<string, Rates>>();
-
-/**
- * Rates that can only convert amounts already in `base`, for when no usable exchange rates exist.
- * @hidden
- */
-function baseOnlyRates(base: string, data?: Rates | null): Rates {
-	return { success: false, timestamp: data?.timestamp ?? 0, base, date: data?.date ?? '', rates: { [base]: 1 } };
-}
-
-/**
- * Returns the exchange rates expressed against `base`: an amount in currency `C` is worth
- * `amount / rates[C]` in `base`. The given rates are left unchanged, since they are shared.
- * Without usable rates, or without a rate for `base`, only amounts in `base` can be converted.
- * @hidden
- */
-export function ratesForBase(data: Rates | null | undefined, base: string): Rates {
-	if (!data || !data.rates || typeof data.rates !== 'object') return baseOnlyRates(base, data);
-	let cache = ratesByBase.get(data);
-	const cached = cache?.get(base);
-	if (cached) return cached;
-
-	const all: Record<string, number> = { ...data.rates };
-	if (data.base) all[data.base] = 1;
-	const baseRate = all[base];
-	let converted: Rates;
-	if (!(baseRate > 0 && Number.isFinite(baseRate))) {
-		console.warn(`Donation-Tracker | No exchange rate for ${base}, only donations in ${base} are counted`);
-		converted = baseOnlyRates(base, data);
-	} else {
-		const rates = Object.fromEntries(
-			Object.entries(all)
-				.filter(([, rate]) => rate > 0 && Number.isFinite(rate))
-				.map(([currency, rate]) => [currency, rate / baseRate]),
-		);
-		converted = { ...data, base, rates };
-	}
-
-	if (!cache) ratesByBase.set(data, (cache = new Map()));
-	cache.set(base, converted);
-	ratesByBase.set(converted, new Map([[base, converted]]));
-	return converted;
-}
-
-/**
- * Converts a donation amount with rates from {@link ratesForBase}.
- * @returns the amount in the base currency, or null when its currency has no known rate
- * @hidden
- */
-export function convertAmount(entry: { amount: string; currency: string }, rates: Record<string, number>) {
-	if (!Object.prototype.hasOwnProperty.call(rates, entry.currency)) return null;
-	const value = +entry.amount / rates[entry.currency];
-	return Number.isFinite(value) ? value : null;
-}
-
-/**
- * @hidden
- */
-export function getMembersData(
-	donations: Awaited<ReturnType<typeof API.allDonations>>,
-	usersCache: Awaited<ReturnType<typeof API.getUsers>> | null,
-	key: 'id' | 'email' = 'id',
-) {
-	if (key === 'email' && !usersCache) {
-		throw new Error('Parsing member data using invalid email key');
-	}
-	const members: Record<string, Member> = {};
-	const users = game.users.filter((u) => Boolean(u.getFlag(MODULE_ID, 'registeredAt')));
-	users.forEach(({ id: userId }) => {
-		const user = game.users.get(userId);
-		const userCache = usersCache?.find((u) => u.id === userId);
-		const kofi: API.SafeOperation[] | API.KofiOperation[] = donations.kofi[userId]?.donations ?? [];
-		const manual: API.SafeOperation[] | API.ManualOperation[] = donations.manual[userId]?.donations ?? [];
-		const memberKey = key === 'email' ? userCache?.email : userId;
-		if (!memberKey) return;
-		members[memberKey] = {
-			id: userId,
-			user,
-			email: userCache?.email,
-			last_login: userCache?.last_login ?? 0,
-			registration: user?.id ? (user.getFlag(MODULE_ID, 'registeredAt') as number | undefined) : undefined,
-			kofi,
-			manual,
-		};
-	});
-	return members;
-}
-
-/**
- * @hidden
- */
-export function calcWelcomeGiftMembershipLevel(
-	data: Member,
-	membershipLevels = getSetting('membershipLevels'),
-): number {
-	if (!membershipLevels.registrationGiftPeriod) return -1;
-	const period = parseTime(membershipLevels.registrationGiftPeriod);
-	if (!period) {
-		console.error('Bad membership period');
-		return -1;
-	}
-	const since = Date.now() - period;
-	if (data.registration && data.registration > since) {
-		return membershipLevels.levels.findIndex((entry) => entry.id === membershipLevels.registrationGiftLevel) ?? -1;
-	}
-	return -1;
-}
-
-/**
- * @hidden
- */
-export function calcMembershipLevel(
-	data: Member,
-	rates: Rates | null,
-	membershipLevels = getSetting('membershipLevels'),
-) {
-	// Without exchange rates only donations in the base currency can be counted.
-	const table = ratesForBase(rates, membershipLevels.baseCurrency).rates;
-
-	const period = parseTime(membershipLevels.period);
-	if (!period) throw new Error('Bad membership period');
-	const since = Date.now() - period;
-	const user = game.users.get(data.id);
-
-	let membershipValue = -1,
-		donated = 0,
-		donatedAll = 0,
-		temporary = false;
-
-	const upgradeMembership = (id: string | MembershipEntry | undefined) => {
-		if (id === undefined) return;
-		const newMembership =
-			typeof id === 'string'
-				? membershipLevels.levels.findIndex((m) => m.id === id)
-				: membershipLevels.levels.findIndex((m) => m === id);
-		if (newMembership <= membershipValue) return;
-		membershipValue = newMembership;
-	};
-
-	[...data.kofi, ...data.manual].forEach((entry) => {
-		// A donation in a currency without a known rate cannot be converted; counting it
-		// would turn the whole total into NaN.
-		const value = convertAmount(entry, table);
-		if (value === null) return;
-		donatedAll += value;
-		if (entry.timestamp <= since) return;
-		donated += value;
-	});
-
-	if (user?.isGM && membershipLevels.gmLevel) {
-		upgradeMembership(membershipLevels.gmLevel);
-	}
-
-	if (!user?.isGM || !membershipLevels.gmExclude) {
-		if (data.registration) upgradeMembership(membershipLevels.levels.findLast((entry) => entry.accrued <= donated));
-
-		if (user) {
-			const flag = user.getFlag(MODULE_ID, 'special-membership') as { exp: number; membership: string };
-			if (flag && flag.exp > Date.now()) {
-				upgradeMembership(flag.membership);
-			}
-		}
-
-		const welcomeGiftMembershipLevel = calcWelcomeGiftMembershipLevel(data, membershipLevels);
-		if (welcomeGiftMembershipLevel > membershipValue) {
-			membershipValue = welcomeGiftMembershipLevel;
-			temporary = true;
-		}
-	}
-
-	return { membership: membershipLevels.levels[membershipValue] ?? null, donated, donatedAll, temporary };
-}
+/** @hidden */
+export const DEFAULT_MEMBERSHIP: Membership = {
+	baseCurrency: 'USD',
+	period: '30 days',
+	levels: [],
+};
 
 export interface CacheData {
-	myDonations: Awaited<ReturnType<typeof API.myDonations>> | null;
-	rates: Rates | null;
-	users: Awaited<ReturnType<typeof API.getUsers>> | null;
-	donations: Awaited<ReturnType<typeof API.allDonations>> | null;
-	members: Awaited<ReturnType<typeof getMembersData>> | null;
+	/** The logged-in session: its email, the Foundry user it is linked to and its permissions. */
+	me: API.Me | null;
+	/** The membership settings as configured on the server. */
+	settings: Membership | null;
+	/** Whether an admin has configured memberships on the server. */
+	configured: boolean;
+	/** Every member's level by Foundry user id, as the server works it out. */
+	members: Record<string, API.PublicMember> | null;
 }
 
 /**
  * The Basic Membership API for managing membership levels and permissions.
  * Instantiated on the `game.membership` object.
+ *
+ * Levels are worked out by the Donation Tracker server from each user's donations. The module
+ * only adds what Foundry alone knows: who is a gamemaster.
  */
 export class MembershipAPI {
 	cache: CacheData = {
-		myDonations: null,
-		rates: null,
-		users: null,
-		donations: null,
+		me: null,
+		settings: null,
+		configured: false,
 		members: null,
 	};
 	#cache_time = 5 * 60 * 1_000;
 	#last = null as null | number;
 	#refreshPromise: Promise<void> | null = null;
 
-	/**
-	 * Retrieves the data for the membership.
-	 * If the API is not valid, the cache is set to undefined.
-	 * If the time difference since the last refresh is greater than the cache time, the data is refreshed.
-	 * @returns The membership level data.
-	 */
-	#getData(): ReturnType<typeof calcMembershipLevel> {
-		return this.#getUserData(game.user);
+	#resolveUser(user: string | User): User {
+		if (typeof user !== 'string') return user;
+		if (!game.users.has(user)) {
+			throw new Error(`Could not find user "${user}"`);
+		}
+		return game.users.get(user)!;
 	}
 
-	#getUserData(user: string | User): ReturnType<typeof calcMembershipLevel> {
-		if (typeof user === 'string') {
-			const userId = user;
-			if (!game.users.has(userId)) {
-				throw new Error(`Could not find user "${userId}"`);
-			}
-			user = game.users.get(user)!;
-		}
+	/**
+	 * The level of a user, as a position in the configured levels (-1 for none): the level
+	 * the server gives them, raised to the gamemaster level for gamemasters.
+	 */
+	#levelIndex(user: User): number {
+		const settings = this.membershipsInfo;
+		const index = (id?: string | null) => (id ? settings.levels.findIndex((level) => level.id === id) : -1);
+		let level = -1;
+		if (user.isGM && settings.gmLevel) level = Math.max(level, index(settings.gmLevel));
+		if (!user.isGM || !settings.gmExclude) level = Math.max(level, index(this.cache.members?.[user.id]?.level));
+		return level;
+	}
+
+	#getUserData(user: string | User): MembershipEntry | null {
+		user = this.#resolveUser(user);
 		this.refresh();
-		const member =
-			this.cache.members?.[user.id] ??
-			({
-				id: user.id,
-				email: '',
-				kofi: [],
-				manual: [],
-				last_login: 0,
-			} satisfies Member);
-		return calcMembershipLevel(member, this.cache.rates, this.membershipsInfo);
+		return this.membershipsInfo.levels[this.#levelIndex(user)] ?? null;
 	}
 
 	/**
-	 * Ensures that the user's registration timestamp is recorded in their flags.
-	 * If no registration timestamp exists, sets it to the current time.
-	 * @remarks This method checks and maintains user registration data in the module's flags.
+	 * Registration is now recorded by the server when an email first logs in, so this does
+	 * nothing. It is kept for code written against earlier versions.
+	 * @deprecated
 	 */
-	async ensuresRegistrationLog(): Promise<void> {
-		if (game.user.getFlag(MODULE_ID, 'registeredAt') === undefined) {
-			await game.user.setFlag(MODULE_ID, 'registeredAt', Date.now());
-			return;
-		}
-	}
+	async ensuresRegistrationLog(): Promise<void> {}
 
 	/**
 	 * Represents whether the membershipReady hook has already fired or not
@@ -299,15 +105,7 @@ export class MembershipAPI {
 	ready = false;
 
 	constructor() {
-		this.refreshToken()
-			.catch((err) => {
-				console.warn('Donation-Tracker | Could not refresh the session', err);
-				return null;
-			})
-			.then(async (res) => {
-				if (res !== null) await this.ensuresRegistrationLog();
-				await this.refresh();
-			})
+		this.#start()
 			.catch((err) => console.error('Donation-Tracker | Could not load membership data', err))
 			.finally(() => {
 				// Modules waiting on this hook must not hang when the API is unreachable:
@@ -316,6 +114,15 @@ export class MembershipAPI {
 				this.ready = true;
 				Hooks.callAll('membershipReady', this);
 			});
+	}
+
+	async #start() {
+		if (this.devMode) return;
+		await API.adoptLegacyToken();
+		await this.refreshToken().catch((err) => {
+			console.warn('Donation-Tracker | Could not refresh the session', err);
+		});
+		await this.refresh(true);
 	}
 
 	// ---------------------------------------- //
@@ -352,7 +159,8 @@ export class MembershipAPI {
 	}
 
 	/**
-	 * Returns whether the user is an admin.
+	 * Returns whether the user is an admin: logged in with an email that has permissions on
+	 * the server.
 	 */
 	get isAdmin(): boolean {
 		if (this.devMode) return this.DEVELOPER_IS_ADMIN;
@@ -362,8 +170,8 @@ export class MembershipAPI {
 	/**
 	 * Returns the membership levels configured.
 	 */
-	get membershipsInfo() {
-		return getSetting('membershipLevels');
+	get membershipsInfo(): Membership {
+		return this.cache.settings ?? DEFAULT_MEMBERSHIP;
 	}
 
 	/**
@@ -378,26 +186,27 @@ export class MembershipAPI {
 	 * Returns the user membership ID.
 	 */
 	get membership(): string | undefined {
-		return this.devMode ? this.DEVELOPER_MEMBERSHIP : this.#getData()?.membership?.id;
+		return this.devMode ? this.DEVELOPER_MEMBERSHIP : this.#getUserData(game.user)?.id;
 	}
 
 	/**
 	 * Returns the user membership name.
 	 */
 	get membershipTitle(): string | undefined {
-		return this.devMode ? 'Developer' : this.#getData()?.membership?.name;
+		return this.devMode ? 'Developer' : this.#getUserData(game.user)?.name;
 	}
 
 	/**
 	 * Returns the user membership level rank.
 	 */
 	get membershipLevel(): number {
-		const id = this.devMode ? this.DEVELOPER_MEMBERSHIP : this.#getData()?.membership?.id;
+		const id = this.devMode ? this.DEVELOPER_MEMBERSHIP : this.#getUserData(game.user)?.id;
 		return this.RANKS[id ?? 'NONE'];
 	}
 
 	/**
 	 * Refreshes the user data accessing the donation-tracker API.
+	 * Fires the "membershipRefresh" hook when done.
 	 */
 	async refresh(force = false): Promise<void> {
 		if (this.devMode) return;
@@ -413,40 +222,54 @@ export class MembershipAPI {
 				// instead of on every membership check.
 				this.#last = Date.now();
 				this.#refreshPromise = null;
+				Hooks.callAll('membershipRefresh', this);
 			});
 		return this.#refreshPromise;
 	}
 
 	async #doRefresh(): Promise<void> {
-		// Each source is loaded on its own: one failing must not take the others down with it.
-		const orNull = <T>(request: Promise<T>, what: string): Promise<T | null> =>
-			request.catch((err) => {
-				console.warn(`Donation-Tracker | Could not load ${what}`, err);
+		// Levels and the session are loaded on their own: one failing must not take the other down.
+		const [memberships, me] = await Promise.all([
+			API.memberships().catch((err) => {
+				console.warn('Donation-Tracker | Could not load the memberships', err);
 				return null;
-			});
-		const [myDonations, rates, users, donations] = await Promise.all([
-			orNull(API.myDonations(), 'your donations'),
-			orNull(API.rates(), 'exchange rates'),
-			this.isAdmin ? orNull(API.getUsers(), 'the user list') : null,
-			orNull(API.allDonations(), 'donations'),
+			}),
+			this.#loadSession(),
 		]);
-		this.cache.myDonations = myDonations;
-		this.cache.rates = rates ?? this.cache.rates;
-		this.cache.users = users;
-		this.cache.donations = donations ?? this.cache.donations;
-		this.cache.members = this.cache.donations ? getMembersData(this.cache.donations, this.cache.users) : null;
+		if (memberships) {
+			this.cache.settings = memberships.settings;
+			this.cache.configured = memberships.configured;
+			this.cache.members = memberships.members;
+		}
+		this.cache.me = me;
+		API.setSession(me);
 	}
 
 	/**
-	 * Refreshes the token by calling the API.
-	 * @returns A promise that resolves to the new token or null if in dev mode.
+	 * The session as the server sees it: null when logged out, and the last known one when
+	 * the server cannot be asked right now.
+	 */
+	async #loadSession(): Promise<API.Me | null> {
+		if (!API.isValid()) return null;
+		try {
+			return await API.me();
+		} catch (err) {
+			if (err instanceof API.ApiError && err.status === 401) {
+				// The server no longer accepts this session.
+				await API.logout();
+				return null;
+			}
+			console.warn('Donation-Tracker | Could not load the session', err);
+			return this.cache.me;
+		}
+	}
+
+	/**
+	 * Extends the session by calling the API.
+	 * @returns A promise that resolves to the new token, or null when not logged in or in dev mode.
 	 */
 	async refreshToken(): Promise<string | null> {
 		if (this.devMode) return null;
-		if (!API.isValid()) return null;
-		if (game.user.isGM && this.membershipsInfo.gmExclude) {
-			return null;
-		}
 		return API.refreshToken();
 	}
 
@@ -455,9 +278,20 @@ export class MembershipAPI {
 	 * @param key The permission ID or Rank level.
 	 */
 	hasPermission(key: string | number): boolean {
-		if (typeof key === 'string') key = this.RANKS[key] ?? -1;
 		const myLevel = this.membershipLevel;
-		return myLevel >= key;
+		return myLevel >= this.#rank(key);
+	}
+
+	/**
+	 * The rank a key stands for. A name that is not a level counts as -1, which everyone
+	 * reaches. While the levels themselves are unknown, because the server could not be
+	 * reached yet, no name can be reached: being offline must not open everything up.
+	 */
+	#rank(key: string | number): number {
+		if (typeof key !== 'string') return key;
+		const ranks = this.RANKS;
+		if (key in ranks) return ranks[key];
+		return !this.devMode && this.cache.settings === null ? Infinity : -1;
 	}
 
 	/**
@@ -465,10 +299,21 @@ export class MembershipAPI {
 	 *
 	 * @param user - The user to get membership for, can be a User object or a user ID string
 	 * @returns The membership ID as a string, or undefined if no membership exists
-	 * @throws Error if the current user is not an admin
 	 */
 	userMembership(user: string | User): string | undefined {
-		return this.#getUserData(user)?.membership?.id;
+		return this.#getUserData(user)?.id;
+	}
+
+	/**
+	 * Returns whether a user's level is a registration gift, which lapses after a while.
+	 *
+	 * @param user - The user to check, either as a string ID or User object. Defaults to the current user.
+	 */
+	userMembershipIsTemporary(user: string | User = game.user): boolean {
+		user = this.#resolveUser(user);
+		const member = this.cache.members?.[user.id];
+		// A gamemaster level standing above the gift is not temporary.
+		return Boolean(member?.temporary && member.level && this.#getUserData(user)?.id === member.level);
 	}
 
 	/**
@@ -477,7 +322,6 @@ export class MembershipAPI {
 	 * @param user - The user to check, either as a string ID or User object
 	 * @param key - The rank to check against, either as a string rank name or numeric rank level
 	 * @returns True if the user's membership rank is greater than or equal to the specified rank level, false otherwise
-	 * @throws Error if the current user is not an admin
 	 *
 	 * If the user has no membership, they are assigned the 'NONE' rank.
 	 * If a string key is provided, it will be converted to its numeric rank value.
@@ -486,7 +330,6 @@ export class MembershipAPI {
 	userHasPermission(user: string | User, key: string | number): boolean {
 		const membershipId = this.userMembership(user);
 		const userLevel = this.RANKS[membershipId ?? 'NONE'];
-		if (typeof key === 'string') key = this.RANKS[key] ?? -1;
-		return userLevel >= key;
+		return userLevel >= this.#rank(key);
 	}
 }

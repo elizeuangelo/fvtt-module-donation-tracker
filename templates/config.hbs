@@ -6,11 +6,11 @@
             name="period"
             type="text"
             value="{{period}}"
-            pattern="([1-9][0-9]*) ?(d|w|m).*"
+            pattern="([1-9][0-9]*) ?(d|w|m|y).*"
             placeholder="30 days"
             required
         />
-        <p class="notes">Set the table period to use as reference: "30 days", "2 weeks", "2 months" are all valid examples.</p>
+        <p class="notes">Set the table period to use as reference: "30 days", "2 weeks", "2 months", "1 year" are all valid examples.</p>
     </div>
 
     <div class="form-group">
@@ -29,7 +29,7 @@
                 name="registration-gift-period"
                 type="text"
                 value="{{registrationGiftPeriod}}"
-                pattern="([1-9][0-9]*) ?(d|w|m).*"
+                pattern="([1-9][0-9]*) ?(d|w|m|y).*"
                 placeholder="7 days"
             />
             <select name="registration-gift-level">
@@ -40,6 +40,15 @@
             </select>
         </div>
         <p class="notes">Free temporary membership as a welcome gift.</p>
+    </div>
+
+    <div class="form-group">
+        <label>Several Emails per User</label>
+        <select name="multiple-emails">
+            <option value="sum" {{#if (eq multipleEmails "sum")}}selected{{/if}}>Add their donations up</option>
+            <option value="highest" {{#if (eq multipleEmails "highest")}}selected{{/if}}>Take the email with the highest level</option>
+        </select>
+        <p class="notes">What counts when one user has more than one email linked.</p>
     </div>
 
     <div class="form-group">
@@ -56,7 +65,7 @@
     <div class="form-group">
         <label>Exclude Gamemasters</label>
         <input type="checkbox" name="gm-exclude" {{#if gmExclude}}checked{{/if}}>
-        <p class="notes">Gamemasters no longer updates the API and their donation status is no longer checked.</p>
+        <p class="notes">Gamemasters only get the membership above: their donations are not counted.</p>
     </div>
 
     <hr>
@@ -91,6 +100,7 @@
 
 	<!-- FOOTER BUTTONS -->
 	<div class="footer-buttons">
-        <button type="submit" name="submit" class="default"><i class="far fa-table"></i> Implement Membership System</button>
+        {{#unless canSave}}<p class="notes" style="flex: 0 0 100%">Saving these settings needs the "admin" permission on the server.</p>{{/unless}}
+        <button type="submit" name="submit" class="default" {{#unless canSave}}disabled{{/unless}}><i class="far fa-table"></i> Implement Membership System</button>
 	</div>
 </form>

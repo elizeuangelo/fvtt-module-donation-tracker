@@ -132,3 +132,33 @@ body.system-dnd5e input[type="datetime-local"] {
 	border: 1px solid var(--color-border-light-tertiary);
 	border-radius: 3px;
 }
+
+.donation-tracker tr.unlinked {
+	font-style: italic;
+	opacity: 0.75;
+}
+
+.donation-tracker .tab.server textarea {
+	font-family: monospace;
+	font-size: 12px;
+	white-space: pre;
+	resize: vertical;
+}
+
+.donation-tracker .tab.server .form-group.stacked {
+	flex-direction: column;
+	align-items: stretch;
+}
+
+.donation-tracker-account .dt-link-notice {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	margin: 0.5rem 0;
+	padding: 0.5rem;
+	text-align: left;
+}
+
+.donation-tracker-account .dt-link-notice p {
+	margin: 0;
+}

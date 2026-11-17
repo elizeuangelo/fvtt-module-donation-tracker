@@ -1,6 +1,6 @@
 import * as API from '../api.js';
-import { MembershipEntry, calcMembershipLevel, getMembersData } from '../membership.js';
-import { PATH, getSetting, setSetting } from '../settings.js';
+import { Membership, MembershipEntry } from '../membership.js';
+import { PATH } from '../settings.js';
 import { slugifyCamelCase } from '../utils.js';
 import { Dashboard } from './dashboard.js';
 
@@ -32,9 +32,8 @@ export class DTConfig extends FormApplication<any> {
 		}) as FormApplicationOptions;
 	}
 
-	preview = deepClone(getSetting('membershipLevels'));
-	members!: ReturnType<typeof getMembersData>;
-	rates!: Awaited<ReturnType<typeof API.rates>>;
+	/** The settings being edited: a copy of the server's, saved back to it on submit. */
+	preview: Membership = { multipleEmails: 'sum', ...deepClone(game.membership.membershipsInfo) };
 
 	parseId(name: string, oldId?: string): string {
 		name = slugifyCamelCase(name);
@@ -172,6 +171,10 @@ export class DTConfig extends FormApplication<any> {
 			this.preview.baseCurrency = (ev.currentTarget as HTMLSelectElement).value;
 			this.render();
 		});
+		html.find('select[name="multiple-emails"]').on('change', (ev) => {
+			this.preview.multipleEmails = (ev.currentTarget as HTMLSelectElement).value as 'sum' | 'highest';
+			this.render();
+		});
 		html.find('select[name="gm-membership"]').on('change', (ev) => {
 			this.preview.gmLevel = (ev.currentTarget as HTMLSelectElement).value;
 			this.render();
@@ -206,11 +209,16 @@ export class DTConfig extends FormApplication<any> {
 
 	//@ts-ignore
 	override async getData() {
-		const memberships = Object.values(this.members).map((data) =>
-			calcMembershipLevel(data, this.rates, this.preview),
-		);
+		// The server works out who would be at each level under the settings being edited.
+		// While they are incomplete (no levels yet, say) it cannot, and the counts stay unknown.
+		const members = await API.previewMemberships(this.preview)
+			.then((preview) => Object.values(preview.members))
+			.catch(() => null);
+		const count = (id: string) => (members ? members.filter((m) => m.level === id).length : '?');
 
 		return {
+			canSave: API.checkPermission('admin'),
+			multipleEmails: this.preview.multipleEmails ?? 'sum',
 			currency: CURRENCIES,
 			selected: this.preview.baseCurrency,
 			period: this.preview.period,
@@ -223,7 +231,7 @@ export class DTConfig extends FormApplication<any> {
 					style: 'currency',
 					currency: this.preview.baseCurrency,
 				}),
-				members: memberships.filter((m) => m.membership === entry).length,
+				members: count(entry.id),
 			})),
 			registrationGiftPeriod: this.preview.registrationGiftPeriod,
 			registrationGiftLevel: this.preview.registrationGiftLevel,
@@ -231,19 +239,25 @@ export class DTConfig extends FormApplication<any> {
 	}
 
 	protected override async _updateObject(_ev: Event, _formData?: object | undefined) {
-		const noChange = objectsEqual(this.preview, getSetting('membershipLevels'));
-		if (noChange) return;
+		const current = { multipleEmails: 'sum', ...game.membership.membershipsInfo };
+		if (objectsEqual(this.preview, current)) return;
 
 		const confirm = await Dialog.confirm({
 			title: 'Confirm new Table',
 			content: '<p>Are you sure you want to implement a new membership system?</p>',
 			defaultYes: false,
 		});
-		if (confirm) {
-			// Wait for the setting to be stored, so the dashboard reads the new currency and period.
-			await setSetting('membershipLevels', this.preview);
-			ui.notifications.info('Membership table updated');
-			Dashboard.open();
+		if (!confirm) return;
+		try {
+			await API.saveMembershipSettings(this.preview);
+		} catch (err) {
+			// The server says what it does not accept, such as two levels with the same amount.
+			ui.notifications.error(err instanceof API.ApiError ? err.message : 'Failed to save the membership settings');
+			throw err;
 		}
+		// Wait for the new settings to be loaded, so the dashboard shows the new currency and period.
+		await game.membership.refresh(true);
+		ui.notifications.info('Membership table updated');
+		Dashboard.open();
 	}
 }

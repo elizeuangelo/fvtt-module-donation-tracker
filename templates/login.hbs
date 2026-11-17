@@ -4,7 +4,6 @@
 		<a class="item" data-tab="main"> 1</a>
 		<a class="item" data-tab="confirmation"> 2</a>
 		<a class="item" data-tab="finish"> 3</a>
-		<a class="item" data-tab="gamemaster"> 4</a>
 	</nav>
 
 	<!-- Send Email Tab -->
@@ -20,6 +19,7 @@
 			name="email"
 			class="send-email"
 			type="email"
+			value="{{email}}"
 			required />
 
 		<!-- FOOTER BUTTONS -->
@@ -36,14 +36,14 @@
 		<!-- FOOTER BUTTONS -->
 		<div class="footer-buttons">
             <button type="button" data-action="logout"><i class="far fa-left-long-to-line"></i> Go Back</button>
-			<button id="email" type="button" data-action="send-email"><i class="far fa-envelope-dot"></i> Resend Code</button>
+			<button type="button" data-action="send-email"><i class="far fa-envelope-dot"></i> Resend Code</button>
 			<button id="code" type="button" data-action="confirm-code">
 				<i class="far fa-envelope-circle-check"></i> Confirm Code
 			</button>
 		</div>
 	</div>
 
-	<!-- Confirmation Tab -->
+	<!-- Account Tab -->
 	<div class="tab" data-group="primary" data-tab="finish">
 		<p>You have registered an account for:</p>
 		<div class="form-group">
@@ -52,8 +52,25 @@
 		</div>
 		<div class="form-group">
 			<label>Membership</label>
-			<input id="account-membership" type="text" value="{{membership}}" disabled />
+			<input id="account-membership" type="text" value="{{membership}}{{#if gift}} (gift){{/if}}" disabled />
 		</div>
+
+		{{#if linkedElsewhere}}
+		<div class="notification warning dt-link-notice">
+			<p>This email is linked to <b>{{linkedName}}</b>, so its donations count for that user and not for you.</p>
+			{{#if canMoveLink}}
+			<button type="button" data-action="claim"><i class="fas fa-right-left"></i> Use it for me instead</button>
+			{{else}}
+			<button type="button" data-action="relogin"><i class="far fa-envelope"></i> Log in again to move it to me</button>
+			{{/if}}
+		</div>
+		{{/if}}
+		{{#if unlinked}}
+		<div class="notification warning dt-link-notice">
+			<p>This email is not linked to any user, so its donations count for nobody.</p>
+			<button type="button" data-action="claim"><i class="fas fa-link"></i> Link it to me</button>
+		</div>
+		{{/if}}
 
         {{#if donation_link.length}}
         <p>Checkout our options on how to become a member:</p>
@@ -69,15 +86,10 @@
 		<!-- FOOTER BUTTONS -->
 		<div class="footer-buttons">
 			<button type="button" data-action="logout"><i class="far fa-undo"></i> Log out</button>
+			{{#if admin}}
+			<button type="button" data-action="dashboard"><i class="fas fa-users-viewfinder"></i> Dashboard</button>
+			{{/if}}
 			<button type="button" data-action="close"><i class="far fa-close"></i> Close</button>
-		</div>
-	</div>
-
-	<!-- Confirmation Tab -->
-	<div class="tab" data-group="primary" data-tab="gamemaster">
-		<div class="form-group">
-			<label>Membership</label>
-			<input id="account-membership" type="text" value="{{membership}}" disabled />
 		</div>
 	</div>
 </form>

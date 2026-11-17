@@ -1,5 +1,4 @@
 import { Membership } from './membership.js';
-import { updateButton } from './settings-button.js';
 
 export const MODULE_ID = 'donation-tracker';
 export const PATH = `modules/${MODULE_ID}`;
@@ -23,13 +22,30 @@ const settings = {
 		type: String,
 		default: 'My Account',
 	},
+	/**
+	 * The sessions kept by this browser, one per world and Foundry user, so that two people
+	 * sharing a browser never see each other's.
+	 */
+	sessions: {
+		scope: 'client',
+		config: false,
+		type: Object,
+		default: {} as Record<string, string>,
+	},
+	/**
+	 * Where versions before 2 kept the browser's single session. It is moved into `sessions`
+	 * the first time its owner loads the world, and is not written any more.
+	 */
 	token: {
 		scope: 'client',
 		config: false,
 		type: String,
 		default: '',
-		onChange: updateButton,
 	},
+	/**
+	 * The membership settings as versions before 2 kept them in the world. They now live on the
+	 * server; this copy is only read to upload it there, and is left in place as a backup.
+	 */
 	membershipLevels: {
 		scope: 'world',
 		config: false,
