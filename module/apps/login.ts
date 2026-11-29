@@ -134,7 +134,7 @@ export class LoginApp extends Application {
 	}
 
 	override async getData() {
-		const me = game.membership.cache.me;
+		const me = API.currentSession();
 		const payload = API.getTokenPayload();
 		const loggedIn = API.isValid();
 		const linkedTo = me?.foundryUserId ?? null;

@@ -205,9 +205,16 @@ export function getEmail() {
 
 let session: Me | null = null;
 
-/** The session as the server last described it, or null when logged out. */
+/**
+ * The session as the server last described it, or null when logged out. It only counts while
+ * the stored token is for the same email: the token can change without this page knowing, such
+ * as a login in another tab, and the old email's permissions must not carry over to it.
+ * Refreshing the token keeps the email, so it keeps the session.
+ */
 export function currentSession() {
-	return isValid() ? session : null;
+	if (!isValid() || !session) return null;
+	const email = getTokenPayload()?.email;
+	return email && email.toLowerCase() === session.email.toLowerCase() ? session : null;
 }
 
 export function setSession(me: Me | null) {
