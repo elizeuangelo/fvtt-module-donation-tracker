@@ -786,6 +786,7 @@ export class Dashboard extends Application {
 		// Enter in a text field must not submit the window's form, which would reload the page.
 		html.closest('form').add(html.filter('form')).on('submit', (ev) => ev.preventDefault());
 		this.addFilterPeriodsListeners(html);
+		this.addSortListeners(html);
 	}
 
 	override async getData() {
@@ -795,6 +796,8 @@ export class Dashboard extends Application {
 		const formatMoney = (value: number) =>
 			value.toLocaleString('en-US', { style: 'currency', currency: baseCurrency });
 		const levelName = (id: string | null | undefined) => membershipLevels.levels.find((l) => l.id === id)?.name;
+		// Sorting by membership goes by rank, not by name: no level is -1, so below every level.
+		const levelRank = (id: string | null | undefined) => membershipLevels.levels.findIndex((l) => l.id === id);
 		const canMutate = API.checkPermission('mutate');
 		const canAdmin = API.checkPermission('admin');
 
@@ -811,6 +814,7 @@ export class Dashboard extends Application {
 					last_login_value: lastLogin,
 					email: data.emails.map((e) => e.email).join(', '),
 					membership: levelName(level) ?? '<None>',
+					membership_rank: levelRank(level),
 					// An expired special membership no longer applies, so it is not highlighted.
 					special_membership: Boolean(data.specialMembership && !data.specialMembership.expired),
 					donated: data.donated,
@@ -830,6 +834,7 @@ export class Dashboard extends Application {
 			last_login_value: data.lastLogin,
 			email: data.email,
 			membership: '-',
+			membership_rank: -2,
 			special_membership: false,
 			donated: 0,
 			donatedAll: 0,
@@ -858,6 +863,9 @@ export class Dashboard extends Application {
 					// Donations in a currency without a known rate are left out of every total.
 					table_amount_value: value ?? 0,
 					counted: value !== null,
+					// Amounts sort in the base currency, so different currencies compare fairly;
+					// one without a known rate sorts by its own amount.
+					sort_amount: value ?? +d.amount,
 					remaining: +d.amount,
 					remaining_text: '',
 					can_refund: +d.amount > 0,
@@ -868,6 +876,7 @@ export class Dashboard extends Application {
 					source: d.source === 'kofi' ? 'Kofi Webhook' : 'Manual',
 					comment: d.comment,
 					last_modified_at: d.lastModifiedAt ? formatLocalTime(d.lastModifiedAt) : '-',
+					last_modified_at_value: d.lastModifiedAt ?? 0,
 					last_modified_by: d.lastModifiedBy ?? '-',
 					mutate: canMutate,
 					can_modify: d.source === 'manual' && canMutate,
@@ -1055,6 +1064,64 @@ export class Dashboard extends Application {
 			this.updateTableRowVisibility(tr);
 		});
 		this.updateTableSummary(target[0]);
+	}
+
+	/**
+	 * How each table is sorted, kept across redraws. A header click sorts by its column; clicking
+	 * the same header again reverses the order. These start as the order the rows are built in.
+	 */
+	#sortChoice: Record<string, { key: string; descending: boolean }> = {
+		members: { key: 'donated', descending: true },
+		donations: { key: 'timestamp', descending: true },
+	};
+	protected addSortListeners(html: JQuery<HTMLElement>) {
+		Object.keys(this.#sortChoice).forEach((tableId) => {
+			const table = html.find<HTMLTableElement>(`table#${tableId}`)[0];
+			if (!table) return;
+			table.querySelectorAll<HTMLTableCellElement>('th[data-sort]').forEach((th) => {
+				th.tabIndex = 0;
+				const choose = () => {
+					const current = this.#sortChoice[tableId];
+					const key = th.dataset.sort!;
+					// A new column starts with the largest or latest first for numbers and dates,
+					// and from A to Z for text.
+					const descending = current.key === key ? !current.descending : th.dataset.sortType === 'number';
+					this.#sortChoice[tableId] = { key, descending };
+					this.sortTable(table);
+				};
+				th.addEventListener('click', choose);
+				th.addEventListener('keydown', (ev) => {
+					if (ev.key !== 'Enter' && ev.key !== ' ') return;
+					ev.preventDefault();
+					choose();
+				});
+			});
+			this.sortTable(table);
+		});
+	}
+	protected sortTable(table: HTMLTableElement) {
+		const { key, descending } = this.#sortChoice[table.id];
+		const headers = [...table.querySelectorAll<HTMLTableCellElement>('thead th')];
+		const column = headers.findIndex((th) => th.dataset.sort === key);
+		headers.forEach((th) => {
+			if (!th.dataset.sort) return;
+			th.setAttribute('aria-sort', th === headers[column] ? (descending ? 'descending' : 'ascending') : 'none');
+		});
+		const tbody = table.tBodies[0];
+		if (column < 0 || !tbody) return;
+		const numeric = headers[column].dataset.sortType === 'number';
+		const valueOf = (tr: HTMLTableRowElement) => {
+			const td = tr.cells[column];
+			return td?.dataset.sortValue ?? td?.textContent?.trim() ?? '';
+		};
+		const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+		const rows = [...tbody.rows].map((tr) => ({ tr, value: valueOf(tr) }));
+		rows.sort((a, b) => {
+			const order = numeric ? Number(a.value) - Number(b.value) : collator.compare(a.value, b.value);
+			return descending ? -order : order;
+		});
+		// Moving the rows keeps their listeners and what the filters have hidden.
+		tbody.append(...rows.map((row) => row.tr));
 	}
 
 	override async close(options?: { force?: boolean } & Record<string, unknown>) {

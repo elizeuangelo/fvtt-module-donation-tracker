@@ -39,6 +39,25 @@
 	padding: 5px 5px;
 }
 
+.donation-tracker th[data-sort] {
+	cursor: pointer;
+	user-select: none;
+}
+
+.donation-tracker th[data-sort]:hover {
+	text-shadow: 0 0 6px var(--color-shadow-primary);
+}
+
+.donation-tracker th[aria-sort="ascending"]::after {
+	content: " ▲";
+	font-size: 0.75em;
+}
+
+.donation-tracker th[aria-sort="descending"]::after {
+	content: " ▼";
+	font-size: 0.75em;
+}
+
 .donation-tracker td input[type="checkbox"] {
 	height: auto;
 }

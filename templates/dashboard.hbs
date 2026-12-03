@@ -12,27 +12,27 @@
             <table id="members">
                 <thead>
                     <tr>
-                        <th>Last login</th>
-                        <th>Name</th>
-                        <th>Email</th>
-                        <th>Membership</th>
-                        <th>Donations ({{period}})</th>
-                        <th>Donations (all-time)</th>
+                        <th data-sort="last_login" data-sort-type="number">Last login</th>
+                        <th data-sort="name">Name</th>
+                        <th data-sort="email">Email</th>
+                        <th data-sort="membership" data-sort-type="number">Membership</th>
+                        <th data-sort="donated" data-sort-type="number">Donations ({{period}})</th>
+                        <th data-sort="donated_all" data-sort-type="number">Donations (all-time)</th>
                         <th style="min-width: 25px;"><a title="Configure membership" class="fas fa-cog" data-action="members-config"></a></th>
                     </tr>
                 </thead>
                 <tbody style="text-align: center">
                     {{#each members}}
                     <tr class="{{#if special_membership}}special-member{{/if}}{{#if unlinked}} unlinked{{/if}}" data-timestamp="{{last_login_value}}">
-                        <td>{{last_login}}</td>
+                        <td data-sort-value="{{last_login_value}}">{{last_login}}</td>
                         <td title="{{name}}" style="font-weight:bold">{{name}}</td>
                         <td title="{{email}}">{{email}}</td>
-                        <td title="{{membership}}">
+                        <td title="{{membership}}" data-sort-value="{{membership_rank}}">
                             {{membership}}
                             {{#if temporaryMembership}}(gift){{/if}}
                         </td>
-                        <td>{{donatedParsed}}</td>
-                        <td>{{donatedAllParsed}}</td>
+                        <td data-sort-value="{{donated}}">{{donatedParsed}}</td>
+                        <td data-sort-value="{{donatedAll}}">{{donatedAllParsed}}</td>
                         <td>
                             <a title="View donations" class="fas fa-eye" data-action="view-member" data-entry="{{id}}" data-email="{{email}}"></a>
                             {{#if ../canMutate}}
@@ -82,14 +82,14 @@
             <table id="donations">
                 <thead>
                     <tr>
-                        <th>Timestamp</th>
-                        <th>Email</th>
-                        <th>Amount</th>
-                        <th>Currency</th>
-                        <th>Source</th>
-                        <th>Comment</th>
-                        <th>Modified at</th>
-                        <th>Modified by</th>
+                        <th data-sort="timestamp" data-sort-type="number">Timestamp</th>
+                        <th data-sort="email">Email</th>
+                        <th data-sort="amount" data-sort-type="number">Amount</th>
+                        <th data-sort="currency">Currency</th>
+                        <th data-sort="source">Source</th>
+                        <th data-sort="comment">Comment</th>
+                        <th data-sort="modified_at" data-sort-type="number">Modified at</th>
+                        <th data-sort="modified_by">Modified by</th>
                         <th style="min-width: 20px;"><a title="Create" class="fa fa-plus" data-action="add-donation"></a></th>
                     </tr>
                 </thead>
@@ -99,16 +99,16 @@
                         data-timestamp="{{timestamp_value}}"
                         data-table-amount="{{table_amount_value}}"
                         data-counted="{{counted}}">
-                        <td>{{timestamp}}</td>
+                        <td data-sort-value="{{timestamp_value}}">{{timestamp}}</td>
                         <td style="font-weight:bold;" title="{{email}}">{{#if anonymous}}&lt;anonymous&gt;{{else}}{{email}}{{/if}}</td>
-                        <td>
+                        <td data-sort-value="{{sort_amount}}">
                             {{amount}}
                             {{#unless counted}}<i class="fas fa-triangle-exclamation" title="No exchange rate for {{currency}}: not counted in the totals"></i>{{/unless}}
                         </td>
                         <td>{{currency}}</td>
                         <td>{{source}}</td>
                         <td style="display:block;max-width:200px;" title="{{comment}}">{{comment}}</td>
-                        <td>{{last_modified_at}}</td>
+                        <td data-sort-value="{{last_modified_at_value}}">{{last_modified_at}}</td>
                         <td>{{last_modified_by}}</td>
                         <td data-email="{{email}}" data-id="{{id}}" data-type="{{type}}" data-remaining="{{remaining_text}}">
                             {{#if mutate}}

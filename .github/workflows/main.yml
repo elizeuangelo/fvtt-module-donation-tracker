@@ -21,16 +21,13 @@ jobs:
             - run: npm install
 
             - name: Build Project
-              uses: actions/setup-node@v4
-              with:
-                  node-version: 20
-            - run: tsc
+              run: npx tsc
 
             - name: Get the version
               id: get_version
               run: |
-                  echo ::set-output name=VERSION::${GITHUB_REF/refs\/tags\//}
-                  echo ::set-output name=VERSION_NUMBER::${GITHUB_REF/refs\/tags\/v/}
+                  echo "VERSION=${GITHUB_REF/refs\/tags\//}" >> "$GITHUB_OUTPUT"
+                  echo "VERSION_NUMBER=${GITHUB_REF/refs\/tags\/v/}" >> "$GITHUB_OUTPUT"
 
             #Substitute the Manifest and Download URLs in the module.json
             - name: Substitute Manifest and Download Links For Versioned Ones
